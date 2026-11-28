@@ -1,106 +1,104 @@
-name: Build e APK Unificado (NEBULA 2)
+name: Gerar APK Android
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
   workflow_dispatch:
 
 jobs:
-  build-and-apk:
+  apk:
     runs-on: ubuntu-latest
-
     steps:
-      - name: 1. Baixar repositório completo
+      - name: Baixar código do repositório
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          lfs: true
 
-      - name: 2. Extrair ZIP mais recente usando Python
+      - name: Aplicar atualização enviada em zip (se existir)
         run: |
-          cat << 'EOF' > extract_zip.py
-          import glob, os, zipfile, shutil, subprocess
-
-          out = subprocess.check_output(["git", "log", "--pretty=format:", "--name-only", "--", "*.zip"]).decode().splitlines()
-          zips = [f.strip() for f in out if f.strip() and os.path.isfile(f.strip())]
-          if not zips:
-              zips = sorted(glob.glob("*.zip"), key=os.path.getmtime, reverse=True)
-
-          if not zips:
-              raise SystemExit("ERRO: Nenhum arquivo .zip encontrado no repositório.")
-
-          target_zip = next(iter(zips))
-          print(">>> ZIP selecionado:", target_zip, os.path.getsize(target_zip), "bytes")
-
-          if os.path.exists("build_workspace"):
-              shutil.rmtree("build_workspace")
-          if os.path.exists("app_src"):
-              shutil.rmtree("app_src")
-
-          with zipfile.ZipFile(target_zip, "r") as zf:
-              zf.extractall("build_workspace")
-
-          pkg_dir = None
-          for root, dirs, files in os.walk("build_workspace"):
-              if "package.json" in files:
-                  pkg_dir = root
-                  break
-
-          if not pkg_dir:
-              raise SystemExit("ERRO: package.json não encontrado dentro do ZIP.")
-
-          print(">>> Projeto localizado em:", pkg_dir)
-          shutil.move(pkg_dir, "app_src")
-          shutil.rmtree("build_workspace", ignore_errors=True)
-          EOF
-          python3 extract_zip.py
-
-      - name: 3. Configurar Java (JDK 21)
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '21'
-
-      - name: 4. Configurar Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
-      - name: 5. Instalar dependências do projeto
-        working-directory: app_src
-        run: |
-          rm -f bun.lock bun.lockb package-lock.json
-          bun install
-
-      - name: 6. Baixar núcleo nativo (ARMSX2)
-        working-directory: app_src
-        run: |
-          if [ -f "scripts/fetch-armsx2-core.sh" ]; then
-            chmod +x scripts/fetch-armsx2-core.sh
-            ./scripts/fetch-armsx2-core.sh
+          if [ -f so-arquivos-alterados.zip ]; then
+            unzip -o so-arquivos-alterados.zip -d .
           fi
 
-      - name: 7. Compilar Web usando o script original do projeto
-        working-directory: app_src
+      - name: Configurar Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Cache de dependências do Bun
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock', '**/bun.lockb') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Instalar dependências
+        run: bun install
+
+      - name: Exportar a interface como arquivos locais
         run: |
-          cat package.json
-          cat capacitor.config.ts || true
-          bun run build
-          ls -la dist || true
-          ls -la .output/public || true
+          CAPACITOR_BUILD=1 bun run build
+          mkdir -p dist/client
+          if [ -d ".output/public" ] && [ ! -d "dist/client/assets" ]; then
+            cp -r .output/public/* dist/client/
+          fi
+          if [ ! -f "dist/client/index.html" ]; then
+            CSS_TAG=""
+            JS_TAG=""
+            for f in dist/client/assets/*.css; do
+              [ -e "$f" ] && CSS_TAG="$CSS_TAG<link rel=\"stylesheet\" href=\"./assets/$(basename "$f")\">"
+            done
+            for f in dist/client/assets/*.js; do
+              [ -e "$f" ] && JS_TAG="$JS_TAG<script type=\"module\" src=\"./assets/$(basename "$f")\"></script>"
+            done
+            cat <<EOF > dist/client/index.html
+          <!doctype html>
+          <html lang="pt-BR">
+            <head>
+              <meta charset="UTF-8" />
+              <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+              <title>NEBULA·2</title>
+              $CSS_TAG
+            </head>
+            <body>
+              <div id="root"></div>
+              $JS_TAG
+            </body>
+          </html>
+          EOF
+          fi
+          if [ ! -f "dist/index.html" ]; then
+            cp -r dist/client/* dist/
+          fi
+
+      - name: Configurar Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Cache do Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Baixar o núcleo do emulador (ARMSX2)
+        run: bash scripts/fetch-armsx2-core.sh
+
+      - name: Copiar a interface para o projeto Android
+        run: |
+          if [ ! -d "android" ]; then
+            bunx cap add android
+          fi
           bunx cap sync android
 
-      - name: 8. Gerar APK limpo (Debug)
-        working-directory: app_src/android
+      - name: Compilar o APK
+        working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew clean assembleDebug
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: 9. Disponibilizar APK para download
+      - name: Enviar APK como artefato
         uses: actions/upload-artifact@v4
         with:
-          name: nebula2-apk-atualizado
-          path: app_src/android/app/build/outputs/apk/debug/app-debug.apk
+          name: nebula2-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
