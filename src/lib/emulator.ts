@@ -55,6 +55,7 @@ export const PS2_KEYS: Record<PadButton, number> = {
 
 interface Ps2CoreNativePlugin {
   status(): Promise<{ loaded: boolean; error?: string; running: boolean }>;
+  deviceInfo(): Promise<NativeDeviceInfo>;
   pickIsos(opts?: { multiple?: boolean }): Promise<{ files: Array<{ uri: string; name: string; size: number }> }>;
   pickBios(): Promise<{ name?: string; description?: string }>;
   pickGameFolder(): Promise<FolderScan>;
@@ -283,6 +284,27 @@ export async function pickNativeBios(): Promise<{ name: string; description?: st
   const res = await Ps2Core.pickBios();
   if (!res.name) return null;
   return res.description ? { name: res.name, description: res.description } : { name: res.name };
+}
+
+/** Dados do aparelho lidos pelo Android. thermal: 0 normal … 3 forte (−1 = o aparelho não informa). */
+export type NativeDeviceInfo = {
+  cores: number;
+  memoryMb: number;
+  sdk: number;
+  model: string;
+  hardware: string;
+  thermal: number;
+  powerSave: boolean;
+};
+
+/** null no navegador ou em APK antigo, sem esse recurso. */
+export async function getNativeDeviceInfo(): Promise<NativeDeviceInfo | null> {
+  if (!isNativeCore) return null;
+  try {
+    return await Ps2Core.deviceInfo();
+  } catch {
+    return null;
+  }
 }
 
 export const emulator: EmulatorCore = isNativeCore ? createNativeCore() : createStubCore();

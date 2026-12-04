@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { clampDeadzone } from "./gamepad";
+import { clampDeadzone, normalizeButtonMap, type ButtonMapOverrides } from "./gamepad";
+import { defaultPadLayout, normalizePadLayout, type PadLayout } from "./pad-layout";
 import { isGameFile } from "./performance";
 import { forgetSaves } from "./saves";
 
@@ -22,6 +23,15 @@ export const PRELOADING_LEVELS = ["core", "0", "1", "2"] as const;
 export const ANISOTROPY_LEVELS = ["core", "0", "2", "4", "8", "16"] as const;
 export const COLOR_BOOSTS = ["off", "soft", "vivid"] as const;
 export const AUTOSAVE_INTERVALS = ["0", "3", "5", "10"] as const;
+/** "0" = a tela decide; "60" = trava em 60 Hz (menos calor e bateria em telas de 90/120 Hz). */
+export const REFRESH_RATES = ["0", "60"] as const;
+/** Filtro de textura do PCSX2: 0 pontos, 1 bilinear forçado, 3 bilinear exceto sprites ("core" = padrão do PS2). */
+export const TEXTURE_FILTERS = ["core", "0", "1", "3"] as const;
+/** Deslocamento de meio pixel: corrige imagem borrada ou deslocada ao aumentar a resolução. */
+export const HALF_PIXEL_OFFSETS = ["core", "1", "2", "3"] as const;
+/** Correções de compatibilidade (hacks do PCSX2). Ligue só para um jogo que apresente problema. */
+export const GAME_FIXES = ["eeTiming", "xgKick", "skipMpeg", "fpuMul", "vuAddSub", "dmaBusy", "gifFifo"] as const;
+export type GameFixId = (typeof GAME_FIXES)[number];
 
 export type Settings = {
   renderer: "vulkan" | "opengl" | "software";
@@ -68,6 +78,22 @@ export type Settings = {
   autoLoad: boolean;
   /** Já mostramos (ou o usuário dispensou) a sugestão de perfil do aparelho. */
   profileHintSeen: boolean;
+  textureFilter: (typeof TEXTURE_FILTERS)[number];
+  halfPixelOffset: (typeof HALF_PIXEL_OFFSETS)[number];
+  /** Correções de compatibilidade ligadas. */
+  gameFixes: GameFixId[];
+  /** Pede ao Android para manter a velocidade por mais tempo, evitando quedas por aquecimento. */
+  sustainedPerformance: boolean;
+  /** Taxa de atualização da tela durante o jogo. */
+  refreshRate: (typeof REFRESH_RATES)[number];
+  /** Pausa o jogo quando o app vai para segundo plano (poupa bateria e calor). */
+  pauseInBackground: boolean;
+  /** Avisa quando o aparelho esquenta e sugere um ajuste mais leve. */
+  thermalGuard: boolean;
+  /** Posição e tamanho de cada bloco do controle na tela. */
+  padLayout: PadLayout;
+  /** Botões do controle físico que o usuário remapeou (vazio = padrão). */
+  gamepadMap: ButtonMapOverrides;
 };
 
 /** Ajustes que um jogo pode sobrescrever. O que não estiver aqui usa a configuração global. */
@@ -85,6 +111,13 @@ export type GameSettingsOverride = Partial<
     | "sharpening"
     | "colorBoost"
     | "fxaa"
+    | "textureFilter"
+    | "halfPixelOffset"
+    | "gameFixes"
+    | "speedHacks"
+    | "mtvu"
+    | "fastCdvd"
+    | "skipDuplicateFrames"
   >
 >;
 
@@ -123,6 +156,15 @@ export const defaultSettings: Settings = {
   autoSaveMinutes: "0",
   autoLoad: false,
   profileHintSeen: false,
+  textureFilter: "core",
+  halfPixelOffset: "core",
+  gameFixes: [],
+  sustainedPerformance: true,
+  refreshRate: "0",
+  pauseInBackground: true,
+  thermalGuard: true,
+  padLayout: defaultPadLayout,
+  gamepadMap: {},
 };
 
 export const ISO_ACCEPT = ".iso,.bin,.chd,.cso,.img,.gz";
@@ -146,6 +188,12 @@ function pick<T extends string>(value: unknown, allowed: readonly T[]): T | unde
 }
 
 /** Descarta qualquer valor fora do que o app entende (localStorage pode ter sido editado ou ser de outra versão). */
+/** Só ids conhecidos, sem repetir, na ordem da lista oficial. */
+export function normalizeGameFixes(raw: unknown): GameFixId[] {
+  const wanted = new Set(Array.isArray(raw) ? raw : []);
+  return GAME_FIXES.filter((id) => wanted.has(id));
+}
+
 function sanitizeOverride(raw: unknown): GameSettingsOverride {
   const out: GameSettingsOverride = {};
   if (!raw || typeof raw !== "object") return out;
@@ -167,6 +215,15 @@ function sanitizeOverride(raw: unknown): GameSettingsOverride {
     out.sharpening = sharpening;
   }
   if (typeof r["fxaa"] === "boolean") out.fxaa = r["fxaa"];
+  const filter = pick(r["textureFilter"], TEXTURE_FILTERS);
+  if (filter) out.textureFilter = filter;
+  const offset = pick(r["halfPixelOffset"], HALF_PIXEL_OFFSETS);
+  if (offset) out.halfPixelOffset = offset;
+  if (Array.isArray(r["gameFixes"])) out.gameFixes = normalizeGameFixes(r["gameFixes"]);
+  for (const key of ["speedHacks", "mtvu", "fastCdvd", "skipDuplicateFrames"] as const) {
+    const flag = r[key];
+    if (typeof flag === "boolean") out[key] = flag;
+  }
   const aspect = pick(r["aspect"], ["4:3", "16:9", "stretch"] as const);
   if (aspect) out.aspect = aspect;
   const ee = pick(r["eeCycleRate"], ["-2", "-1", "0", "1", "2"] as const);
@@ -207,6 +264,13 @@ function normalizeSettings(raw: Settings): Settings {
     anisotropy: pick(raw.anisotropy, ANISOTROPY_LEVELS) ?? d.anisotropy,
     colorBoost: pick(raw.colorBoost, COLOR_BOOSTS) ?? d.colorBoost,
     autoSaveMinutes: pick(raw.autoSaveMinutes, AUTOSAVE_INTERVALS) ?? d.autoSaveMinutes,
+    refreshRate: pick(raw.refreshRate, REFRESH_RATES) ?? d.refreshRate,
+    textureFilter: pick(raw.textureFilter, TEXTURE_FILTERS) ?? d.textureFilter,
+    halfPixelOffset: pick(raw.halfPixelOffset, HALF_PIXEL_OFFSETS) ?? d.halfPixelOffset,
+    gameFixes: normalizeGameFixes(raw.gameFixes),
+    sustainedPerformance: bool(raw.sustainedPerformance, d.sustainedPerformance),
+    pauseInBackground: bool(raw.pauseInBackground, d.pauseInBackground),
+    thermalGuard: bool(raw.thermalGuard, d.thermalGuard),
     sharpening,
     deadzone: clampDeadzone(raw.deadzone),
     hidePadOnGamepad: bool(raw.hidePadOnGamepad, d.hidePadOnGamepad),
@@ -214,6 +278,8 @@ function normalizeSettings(raw: Settings): Settings {
     autoSaveOnExit: bool(raw.autoSaveOnExit, d.autoSaveOnExit),
     autoLoad: bool(raw.autoLoad, d.autoLoad),
     profileHintSeen: bool(raw.profileHintSeen, d.profileHintSeen),
+    padLayout: normalizePadLayout(raw.padLayout),
+    gamepadMap: normalizeButtonMap(raw.gamepadMap),
   };
 }
 

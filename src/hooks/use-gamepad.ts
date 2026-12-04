@@ -7,6 +7,7 @@ import {
   createGamepadLoop,
   gamepadLabel,
   getConnectedGamepads,
+  type ButtonMapOverrides,
   NO_PADS,
   subscribeGamepads,
 } from "@/lib/gamepad";
@@ -33,10 +34,12 @@ export function useGamepadNotifications() {
  * Enquanto `enabled` e houver um controle conectado, lê botões e analógicos a cada quadro
  * e repassa para o emulador. A zona morta é lida ao vivo, então o slider vale na hora.
  */
-export function useGamepadInput(enabled: boolean, deadzone: number) {
+export function useGamepadInput(enabled: boolean, deadzone: number, buttonMap: ButtonMapOverrides) {
   const pads = useConnectedGamepads();
   const deadzoneRef = useRef(deadzone);
   deadzoneRef.current = deadzone;
+  const mapRef = useRef(buttonMap);
+  mapRef.current = buttonMap;
   const active = enabled && pads.length > 0;
 
   useEffect(() => {
@@ -47,6 +50,7 @@ export function useGamepadInput(enabled: boolean, deadzone: number) {
         setAnalog: (stick, x, y) => emulator.setAnalog(stick, x, y),
       },
       getDeadzone: () => deadzoneRef.current,
+      getButtonMap: () => mapRef.current,
     });
     loop.start();
     return () => loop.stop();

@@ -19,6 +19,7 @@ export type DiagnosticAction =
   | { type: "renderer"; renderer: Renderer; label: string }
   | { type: "bios"; label: string }
   | { type: "retry"; label: string }
+  | { type: "compat"; label: string }
   | { type: "library"; label: string };
 
 export type BootDiagnosis = {
@@ -65,6 +66,8 @@ function rendererAction(current: Renderer): DiagnosticAction {
 
 const LIBRARY: DiagnosticAction = { type: "library", label: "Voltar à biblioteca" };
 const RETRY: DiagnosticAction = { type: "retry", label: "Tentar de novo" };
+/** Liga o modo compatível só para este jogo (sem speedhacks, blending alto) e tenta de novo. */
+const COMPAT: DiagnosticAction = { type: "compat", label: "Tentar em modo compatível" };
 const PICK_BIOS = (label: string): DiagnosticAction => ({ type: "bios", label });
 
 export function diagnoseBootFailure(message: string | null | undefined, ctx: DiagnosisContext): BootDiagnosis {
@@ -136,7 +139,7 @@ export function diagnoseBootFailure(message: string | null | undefined, ctx: Dia
         "Escolha o arquivo do jogo de novo; a ISO pode estar corrompida ou incompleta.",
       ],
       detail,
-      actions: [RETRY, PICK_BIOS("Trocar BIOS"), LIBRARY],
+      actions: [RETRY, COMPAT, PICK_BIOS("Trocar BIOS"), LIBRARY],
     };
   }
 
@@ -160,6 +163,6 @@ export function diagnoseBootFailure(message: string | null | undefined, ctx: Dia
     cause: "O núcleo devolveu um erro que o app não reconhece.",
     tips: ["Tentar de novo ou trocar o renderizador resolve em vários casos."],
     detail,
-    actions: [RETRY, rendererAction(ctx.renderer), LIBRARY],
+    actions: [RETRY, COMPAT, rendererAction(ctx.renderer), LIBRARY],
   };
 }

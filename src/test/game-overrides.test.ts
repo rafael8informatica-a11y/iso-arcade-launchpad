@@ -153,5 +153,94 @@ describe("per-game settings overrides", () => {
       profileHintSeen: false,
     });
   });
+
+  it("keeps the on-screen layout and button remaps with safe defaults", async () => {
+    let lib = await freshLibrary();
+    expect(lib.defaultSettings.gamepadMap).toEqual({});
+    expect(lib.defaultSettings.padLayout.left).toEqual({ x: 0, y: 0, scale: 100 });
+
+    localStorage.setItem(
+      "nebula2.settings",
+      JSON.stringify({ padLayout: { left: { x: 500, y: 3, scale: 20 } }, gamepadMap: { "0": "triangle", "1": "nope" } }),
+    );
+    lib = await freshLibrary();
+    const s = lib.getGameSettings("g1");
+    expect(s.padLayout.left).toEqual({ x: 45, y: 3, scale: 50 });
+    expect(s.padLayout.right).toEqual({ x: 0, y: 0, scale: 100 });
+    expect(s.gamepadMap).toEqual({ "0": "triangle" });
+  });
+
+  it("power options default to sustained performance, automatic refresh, pause in background and heat warning", async () => {
+    const lib = await freshLibrary();
+    expect(lib.defaultSettings).toMatchObject({
+      sustainedPerformance: true,
+      refreshRate: "0",
+      pauseInBackground: true,
+      thermalGuard: true,
+    });
+  });
+
+  it("rejects invalid power options from storage", async () => {
+    localStorage.setItem(
+      "nebula2.settings",
+      JSON.stringify({ refreshRate: "144", sustainedPerformance: "sim", pauseInBackground: 0, thermalGuard: null }),
+    );
+    const lib = await freshLibrary();
+    expect(lib.getGameSettings("g1")).toMatchObject({
+      refreshRate: "0",
+      sustainedPerformance: true,
+      pauseInBackground: true,
+      thermalGuard: true,
+    });
+  });
+
+  it("accepts the 60 Hz lock", async () => {
+    localStorage.setItem("nebula2.settings", JSON.stringify({ refreshRate: "60" }));
+    const lib = await freshLibrary();
+    expect(lib.getGameSettings("g1").refreshRate).toBe("60");
+  });
+
+  it("compatibility options default to off and the core defaults", async () => {
+    const lib = await freshLibrary();
+    expect(lib.defaultSettings).toMatchObject({ textureFilter: "core", halfPixelOffset: "core", gameFixes: [] });
+  });
+
+  it("a game can force the speed shortcuts off, even when they are on globally", async () => {
+    const lib = await freshLibrary();
+    lib.updateSettings({ speedHacks: true, mtvu: true });
+    lib.setGameOverride("g1", { speedHacks: false, mtvu: false, fastCdvd: false, skipDuplicateFrames: false });
+    expect(lib.getGameSettings("g1")).toMatchObject({ speedHacks: false, mtvu: false });
+    expect(lib.getGameSettings("g2")).toMatchObject({ speedHacks: true, mtvu: true });
+  });
+
+  it("game fixes keep only known ids, without repeats, in the official order", async () => {
+    const lib = await freshLibrary();
+    expect(lib.normalizeGameFixes(["gifFifo", "xgKick", "xgKick", "nope", 7])).toEqual(["xgKick", "gifFifo"]);
+    expect(lib.normalizeGameFixes("xgKick")).toEqual([]);
+    lib.setGameOverride("g1", { gameFixes: ["skipMpeg", "eeTiming"] });
+    expect(lib.getGameSettings("g1").gameFixes).toEqual(["eeTiming", "skipMpeg"]);
+  });
+
+  it("an empty per-game fix list means 'no fixes', even if the global list has some", async () => {
+    const lib = await freshLibrary();
+    lib.updateSettings({ gameFixes: ["xgKick"] });
+    lib.setGameOverride("g1", { gameFixes: [] });
+    expect(lib.getGameSettings("g1").gameFixes).toEqual([]);
+    expect(lib.getGameSettings("g2").gameFixes).toEqual(["xgKick"]);
+  });
+
+  it("drops invalid compatibility values from storage", async () => {
+    localStorage.setItem(
+      "nebula2.settings",
+      JSON.stringify({ textureFilter: "9", halfPixelOffset: "7", gameFixes: ["xgKick", "x"] }),
+    );
+    localStorage.setItem(
+      "nebula2.gameOverrides",
+      JSON.stringify({ g1: { textureFilter: "2", halfPixelOffset: "1", speedHacks: "no", gameFixes: "xgKick" } }),
+    );
+    const lib = await freshLibrary();
+    expect(lib.getGameSettings("g2")).toMatchObject({ textureFilter: "core", halfPixelOffset: "core", gameFixes: ["xgKick"] });
+    expect(lib.getGameOverride("g1")).toEqual({ halfPixelOffset: "1" });
+  });
 });
 

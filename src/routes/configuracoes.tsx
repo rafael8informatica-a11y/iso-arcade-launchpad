@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
-import { CheckCircle2, Cpu, Download, Trash2, Gamepad2, Monitor, Volume2, Zap } from "lucide-react";
+import { CheckCircle2, Cpu, Download, Trash2, Gamepad2, Monitor, ShieldCheck, Volume2, Zap } from "lucide-react";
 
 import { AppHeader } from "@/components/emu/AppHeader";
 import { Button } from "@/components/ui/button";
@@ -9,14 +9,20 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
 
+import { GameFixList } from "@/components/emu/GameFixList";
+import { GamepadMapDialog } from "@/components/emu/GamepadMapDialog";
 import { useConnectedGamepads } from "@/hooks/use-gamepad";
+import { isDefaultLayout, defaultPadLayout } from "@/lib/pad-layout";
 import {
   ANISOTROPY_OPTIONS,
   AUTOSAVE_OPTIONS,
   BLENDING_OPTIONS,
   COLOR_BOOST_OPTIONS,
+  HALF_PIXEL_OPTIONS,
   PRELOADING_OPTIONS,
+  REFRESH_RATE_OPTIONS,
   RESOLUTION_OPTIONS,
+  TEXTURE_FILTER_OPTIONS,
 } from "@/lib/options";
 import { DEADZONE_MAX, DEADZONE_MIN, gamepadLabel } from "@/lib/gamepad";
 import { isNativeCore, listGpuDrivers, pickGpuDriver, pickNativeBios, removeGpuDriver, type GpuDriver } from "@/lib/emulator";
@@ -104,7 +110,7 @@ function Range({ k, min, max, step = 1, unit = "" }: { k: "volume" | "padOpacity
   );
 }
 
-function Toggle({ k }: { k: "showFps" | "vibration" | "speedHacks" | "mtvu" | "fastCdvd" | "skipDuplicateFrames" | "vsync" | "hidePadOnGamepad" | "fxaa" | "autoSaveOnExit" | "autoLoad" }) {
+function Toggle({ k }: { k: "showFps" | "vibration" | "speedHacks" | "mtvu" | "fastCdvd" | "skipDuplicateFrames" | "vsync" | "hidePadOnGamepad" | "fxaa" | "autoSaveOnExit" | "autoLoad" | "sustainedPerformance" | "pauseInBackground" | "thermalGuard" }) {
   const s = useSettings();
   return (
     <div className="flex sm:justify-end">
@@ -188,6 +194,7 @@ function DriverSection() {
 function SettingsPage() {
   const s = useSettings();
   const pads = useConnectedGamepads();
+  const [mapOpen, setMapOpen] = useState(false);
 
   return (
     <div className="min-h-screen bg-background">
@@ -315,6 +322,34 @@ function SettingsPage() {
               {pads[0] ? gamepadLabel(pads[0].id) : "Nenhum controle detectado"}
             </p>
           </Row>
+          <Row
+            label="Botões do controle físico"
+            hint={
+              Object.keys(s.gamepadMap).length > 0
+                ? "Personalizado. Toque para trocar ou restaurar."
+                : "Troque qual botão faz cada função no PS2."
+            }
+          >
+            <Button variant="secondary" size="sm" onClick={() => setMapOpen(true)}>
+              Remapear botões
+            </Button>
+          </Row>
+          <Row
+            label="Posição dos botões na tela"
+            hint="Abra um jogo, pause e toque em Editar controles na tela para mover e redimensionar cada bloco."
+          >
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={isDefaultLayout(s.padLayout)}
+              onClick={() => {
+                updateSettings({ padLayout: defaultPadLayout });
+                toast.success("Botões da tela voltaram ao lugar original");
+              }}
+            >
+              Restaurar posição
+            </Button>
+          </Row>
           <Row label="Zona morta dos analógicos" hint="Ignora pequenos desvios do analógico parado (drift)">
             <Range k="deadzone" min={DEADZONE_MIN} max={DEADZONE_MAX} step={1} unit="%" />
           </Row>
@@ -339,7 +374,8 @@ function SettingsPage() {
           </div>
           <p className="-mt-2 pb-4 text-xs text-muted-foreground">
             "Realista 4K" usa 6x, anisotrópico 16x, blending alto, nitidez e realce suave de cores. É pesado: só vale
-            em aparelhos topo de linha.
+            em aparelhos topo de linha. "Compatível" desliga os atalhos de velocidade e usa blending alto: é para jogo
+            que trava ou bugou.
           </p>
           <Row label="Velocidade do EE" hint="Underclock ajuda em celulares mais fracos">
             <Choice
@@ -374,6 +410,39 @@ function SettingsPage() {
           <Row label="Pré-carregar texturas" hint="Parcial alivia a memória de vídeo">
             <Choice k="texturePreloading" options={PRELOADING_OPTIONS} />
           </Row>
+          <Row
+            label="Desempenho sustentado"
+            hint="Pede ao Android para manter a velocidade por mais tempo, evitando quedas por aquecimento. Nem todo aparelho suporta."
+          >
+            <Toggle k="sustainedPerformance" />
+          </Row>
+          <Row label="Taxa de atualização da tela" hint="60 Hz gasta menos bateria e esquenta menos em telas de 90 ou 120 Hz">
+            <Choice k="refreshRate" options={REFRESH_RATE_OPTIONS} />
+          </Row>
+          <Row label="Pausar ao sair do app" hint="Poupa bateria e evita calor quando você troca de app">
+            <Toggle k="pauseInBackground" />
+          </Row>
+          <Row label="Avisar quando o aparelho esquentar" hint="Sugere um ajuste mais leve para o jogo">
+            <Toggle k="thermalGuard" />
+          </Row>
+        </Section>
+
+        <Section icon={<ShieldCheck className="size-4" />} title="Compatibilidade">
+          <p className="pb-3 text-xs text-muted-foreground">
+            Para jogos que travam, bugam ou ficam com imagem errada. Se só um jogo precisa, prefira ajustar por jogo:
+            no menu de três pontos da biblioteca, "Configurações deste jogo". O perfil Compatível, lá em cima, desliga
+            os atalhos de velocidade de uma vez.
+          </p>
+          <Row label="Filtro de textura" hint="Nítido e pixelado ou suave">
+            <Choice k="textureFilter" options={TEXTURE_FILTER_OPTIONS} />
+          </Row>
+          <Row label="Deslocamento de meio pixel" hint="Corrige imagem borrada ou deslocada ao aumentar a resolução">
+            <Choice k="halfPixelOffset" options={HALF_PIXEL_OPTIONS} />
+          </Row>
+          <div className="pt-3">
+            <p className="mb-1 text-xs uppercase tracking-widest text-muted-foreground">Correções por jogo</p>
+            <GameFixList value={s.gameFixes} onChange={(next) => updateSettings({ gameFixes: next })} />
+          </div>
         </Section>
 
         <Section icon={<Download className="size-4" />} title="Salvamento">
@@ -396,6 +465,8 @@ function SettingsPage() {
             Restaurar padrões
           </Button>
         </div>
+
+        <GamepadMapDialog open={mapOpen} onOpenChange={setMapOpen} />
       </main>
     </div>
   );

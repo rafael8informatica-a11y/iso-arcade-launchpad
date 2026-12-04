@@ -12,15 +12,24 @@ import {
   Settings,
   Upload,
   X,
+  Move,
 } from "lucide-react";
 import { toast } from "sonner";
 
 import { BootDiagnostic } from "@/components/emu/BootDiagnostic";
+import { PadEditorBar } from "@/components/emu/PadEditorBar";
 import { VirtualPad } from "@/components/emu/VirtualPad";
 import { Button } from "@/components/ui/button";
 import { useConnectedGamepads, useGamepadInput } from "@/hooks/use-gamepad";
 import { diagnoseBootFailure, type BootDiagnosis, type DiagnosticAction } from "@/lib/diagnostics";
-import { emulator, isNativeCore, pickNativeBios, pickNativeIsos, type IsoSource } from "@/lib/emulator";
+import {
+  emulator,
+  getNativeDeviceInfo,
+  isNativeCore,
+  pickNativeBios,
+  pickNativeIsos,
+  type IsoSource,
+} from "@/lib/emulator";
 import {
   getBios,
   getGameSettings,
@@ -31,10 +40,25 @@ import {
   relinkNativeIso,
   setBiosName,
   setGameOverride,
+  updateSettings,
   useGames,
   useGameSettings,
 } from "@/lib/library";
-import { createLowFpsDetector, suggestLighter, type LighterSuggestion } from "@/lib/performance";
+import {
+  defaultPadLayout,
+  moveGroup,
+  resetGroup,
+  scaleGroup,
+  type PadGroupId,
+  type PadLayout,
+} from "@/lib/pad-layout";
+import {
+  COMPAT_OVERRIDE,
+  createLowFpsDetector,
+  isOverheating,
+  suggestLighter,
+  type LighterSuggestion,
+} from "@/lib/performance";
 import {
   AUTO_SLOT,
   formatSavedAt,
@@ -82,7 +106,9 @@ function PlayerPage() {
   const [slot, setSlot] = useState(1);
   const [failure, setFailure] = useState<BootDiagnosis | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [lowFpsHint, setLowFpsHint] = useState<LighterSuggestion | null>(null);
+  // Aviso de desempenho: jogo lento ("fps") ou aparelho esquentando ("heat"), com um ajuste mais leve.
+  const [perfHint, setPerfHint] = useState<{ reason: "fps" | "heat"; suggestion: LighterSuggestion } | null>(null);
+  const heatWarned = useRef(false);
   const saves = useSaveSlots(gameId);
   const slotInfo = saves[String(slot)];
 
@@ -94,7 +120,25 @@ function PlayerPage() {
   useEffect(() => setPadOverride(null), [autoHidePad]);
   const padVisible = padOverride ?? !autoHidePad;
 
-  useGamepadInput(!paused && !failure, settings.deadzone);
+  useGamepadInput(!paused && !failure, settings.deadzone, settings.gamepadMap);
+
+  // Editor do controle na tela: mexe num rascunho e só grava ao concluir.
+  const [editingPad, setEditingPad] = useState(false);
+  const [layoutDraft, setLayoutDraft] = useState<PadLayout>(settings.padLayout);
+  const [selectedGroup, setSelectedGroup] = useState<PadGroupId | null>(null);
+  const startEditingPad = () => {
+    setLayoutDraft(settings.padLayout);
+    setSelectedGroup(null);
+    setEditingPad(true);
+  };
+  const finishEditingPad = (save: boolean) => {
+    if (save) {
+      updateSettings({ padLayout: layoutDraft });
+      toast.success("Controles salvos");
+    }
+    setEditingPad(false);
+    setSelectedGroup(null);
+  };
 
   useEffect(() => {
     setFile(getIsoSource(gameId));
@@ -108,7 +152,8 @@ function PlayerPage() {
     const biosName = getBios()?.name ?? effective.biosName;
 
     setFailure(null);
-    setLowFpsHint(null);
+    setPerfHint(null);
+    heatWarned.current = false;
     setStatus("Preparando…");
     setFps(0);
 
@@ -127,8 +172,9 @@ function PlayerPage() {
       setFailure(diagnoseBootFailure(message, { renderer: effective.renderer, hasBios: Boolean(biosName) }));
     };
 
-    // O canvas é só a prévia; a resolução real (até 6x) é do núcleo. Não vale gastar memória com 4K aqui.
-    const canvasScale = Math.min(3, Number(effective.resolution));
+    // No APK o jogo é desenhado pelo núcleo, não pelo canvas: manter 640×480 poupa memória de vídeo.
+    // No navegador (demonstração) o canvas acompanha a resolução, até 3x.
+    const canvasScale = isNativeCore ? 1 : Math.min(3, Number(effective.resolution));
     canvas.width = 640 * canvasScale;
     canvas.height = 480 * canvasScale;
 
@@ -149,7 +195,7 @@ function PlayerPage() {
             .catch(() => toast.info("Não encontrei o salvamento automático deste jogo"));
         }, 1500);
       }
-      if (lighter && detector?.push(value) && !cancelled) setLowFpsHint(lighter);
+      if (lighter && detector?.push(value) && !cancelled) setPerfHint({ reason: "fps", suggestion: lighter });
     };
 
     void emulator
@@ -164,6 +210,11 @@ function PlayerPage() {
       })
       .catch((err: unknown) => fail(err instanceof Error ? err.message : String(err)));
     markPlayed(gameId);
+    void getNativeDeviceInfo().then((info) => {
+      if (info?.powerSave && !cancelled) {
+        toast.info("A economia de bateria do Android está ligada. O jogo pode ficar mais lento.");
+      }
+    });
     // Partida sempre em tela cheia (no APK o Android já esconde as barras).
     if (!isNativeCore) {
       void goFullscreen();
@@ -181,6 +232,11 @@ function PlayerPage() {
 
   const handleDiagnosticAction = (action: DiagnosticAction) => {
     if (action.type === "retry") {
+      setAttempt((n) => n + 1);
+    } else if (action.type === "compat") {
+      // Só este jogo passa para o modo compatível; o resto do app continua com os atalhos de velocidade.
+      setGameOverride(gameId, COMPAT_OVERRIDE);
+      toast.success("Modo compatível ligado para este jogo");
       setAttempt((n) => n + 1);
     } else if (action.type === "renderer") {
       // Só este jogo muda de renderizador; o global fica como está.
@@ -232,19 +288,47 @@ function PlayerPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, paused, settings.autoSaveMinutes, gameId]);
 
-  // App foi para segundo plano (o Android pode encerrar depois): salva antes.
-  const latest = useRef({ playing, autoSave: settings.autoSaveOnExit });
-  latest.current = { playing, autoSave: settings.autoSaveOnExit };
+  // App foi para segundo plano (o Android pode encerrar depois): salva e pausa para poupar bateria e calor.
+  const latest = useRef({
+    playing,
+    paused,
+    autoSave: settings.autoSaveOnExit,
+    pauseInBackground: settings.pauseInBackground,
+  });
+  latest.current = {
+    playing,
+    paused,
+    autoSave: settings.autoSaveOnExit,
+    pauseInBackground: settings.pauseInBackground,
+  };
   useEffect(() => {
     const onHidden = () => {
-      if (document.visibilityState === "hidden" && latest.current.playing && latest.current.autoSave) {
-        void saveSlot(AUTO_SLOT, "auto", true);
+      if (document.visibilityState !== "hidden" || !latest.current.playing) return;
+      if (latest.current.autoSave) void saveSlot(AUTO_SLOT, "auto", true);
+      if (latest.current.pauseInBackground && !latest.current.paused) {
+        emulator.pause();
+        setPaused(true);
       }
     };
     document.addEventListener("visibilitychange", onHidden);
     return () => document.removeEventListener("visibilitychange", onHidden);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameId]);
+
+  // Aparelho esquentando: o Android já reduz a velocidade sozinho. Sugere aliviar este jogo antes disso.
+  useEffect(() => {
+    if (!isNativeCore || !playing || paused || !settings.thermalGuard) return;
+    const id = window.setInterval(() => {
+      void getNativeDeviceInfo().then((info) => {
+        if (!info || heatWarned.current || !isOverheating(info.thermal)) return;
+        const suggestion = suggestLighter(getGameSettings(gameId));
+        if (!suggestion) return;
+        heatWarned.current = true;
+        setPerfHint((current) => current ?? { reason: "heat", suggestion });
+      });
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, [playing, paused, settings.thermalGuard, gameId]);
 
   const togglePause = () => {
     if (paused) emulator.resume();
@@ -353,32 +437,57 @@ function PlayerPage() {
         </div>
       </div>
 
-      {padVisible && !paused && !failure && (
-        <VirtualPad opacity={settings.padOpacity} scale={settings.padScale} vibration={settings.vibration} />
+      {((padVisible && !paused && !failure) || editingPad) && (
+        <VirtualPad
+          opacity={settings.padOpacity}
+          scale={settings.padScale}
+          vibration={settings.vibration}
+          layout={editingPad ? layoutDraft : settings.padLayout}
+          editing={editingPad}
+          selected={selectedGroup}
+          onSelect={setSelectedGroup}
+          onMove={(id, dx, dy) => setLayoutDraft((l) => moveGroup(l, id, dx, dy))}
+        />
+      )}
+      {editingPad && (
+        <PadEditorBar
+          selected={selectedGroup}
+          scale={selectedGroup ? layoutDraft[selectedGroup].scale : 100}
+          onScale={(v) => selectedGroup && setLayoutDraft((l) => scaleGroup(l, selectedGroup, v))}
+          onResetGroup={() => selectedGroup && setLayoutDraft((l) => resetGroup(l, selectedGroup))}
+          onResetAll={() => setLayoutDraft(defaultPadLayout)}
+          onCancel={() => finishEditingPad(false)}
+          onDone={() => finishEditingPad(true)}
+        />
       )}
 
-      {lowFpsHint && !paused && !failure && (
+      {perfHint && !paused && !failure && (
         <div
           role="status"
           className="absolute left-0 right-0 top-16 z-10 mx-auto w-[min(92vw,26rem)] rounded-xl border border-border bg-card/95 p-3 shadow-card"
         >
-          <p className="text-sm font-medium">Está rodando devagar</p>
+          <p className="text-sm font-medium">
+            {perfHint.reason === "heat" ? "O aparelho está esquentando" : "Está rodando devagar"}
+          </p>
           <p className="mt-1 text-xs text-muted-foreground">
-            Dá para aliviar só este jogo: {lowFpsHint.message}. Vale a partir da próxima vez que ele abrir.
+            {perfHint.reason === "heat"
+              ? "Para ele não reduzir a velocidade sozinho, dá para aliviar só este jogo: "
+              : "Dá para aliviar só este jogo: "}
+            {perfHint.suggestion.message}. Vale a partir da próxima vez que ele abrir.
           </p>
           <div className="mt-3 flex gap-2">
             <Button
               size="sm"
               variant="hero"
               onClick={() => {
-                setGameOverride(gameId, lowFpsHint.patch);
+                setGameOverride(gameId, perfHint.suggestion.patch);
                 toast.success("Ajuste guardado para este jogo");
-                setLowFpsHint(null);
+                setPerfHint(null);
               }}
             >
               Aplicar
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setLowFpsHint(null)}>
+            <Button size="sm" variant="ghost" onClick={() => setPerfHint(null)}>
               Agora não
             </Button>
           </div>
@@ -388,7 +497,7 @@ function PlayerPage() {
       {failure && <BootDiagnostic diagnosis={failure} onAction={handleDiagnosticAction} />}
 
       {/* Menu de pausa */}
-      {paused && (
+      {paused && !editingPad && (
         <div className="absolute inset-0 z-20 grid place-items-center bg-background/80 p-4 backdrop-blur-sm animate-in fade-in">
           <div className="max-h-full w-full max-w-sm overflow-y-auto rounded-2xl border border-border bg-card p-5 shadow-card">
             <div className="mb-4 flex items-center justify-between">
@@ -460,6 +569,9 @@ function PlayerPage() {
                   <Upload /> Carregar
                 </Button>
               </div>
+              <Button variant="secondary" onClick={startEditingPad}>
+                <Move /> Editar controles na tela
+              </Button>
               <Button variant="secondary" asChild>
                 <Link to="/configuracoes">
                   <Settings /> Configurações

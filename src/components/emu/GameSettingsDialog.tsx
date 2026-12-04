@@ -19,13 +19,18 @@ import {
   COLOR_BOOST_OPTIONS,
   EE_OPTIONS,
   FXAA_OPTIONS,
+  HALF_PIXEL_OPTIONS,
+  ON_OFF_OPTIONS,
   PRELOADING_OPTIONS,
   RENDERER_OPTIONS,
   RESOLUTION_OPTIONS,
   SHARPENING_OPTIONS,
+  TEXTURE_FILTER_OPTIONS,
   optionLabel,
   type Option,
 } from "@/lib/options";
+import { GameFixList } from "@/components/emu/GameFixList";
+import { COMPAT_OVERRIDE } from "@/lib/performance";
 import {
   countOverrides,
   resetGameOverride,
@@ -38,6 +43,9 @@ import {
 } from "@/lib/library";
 
 const GLOBAL = "global";
+
+const onOff = (value: boolean | undefined) => (value === undefined ? undefined : value ? "on" : "off");
+const onOffLabel = (value: boolean) => (value ? "Ligado" : "Desligado");
 
 const FRAME_SKIP_LABEL = (n: number) => (n === 0 ? "0 (desligado)" : String(n));
 
@@ -107,9 +115,10 @@ export function GameSettingsDialog({
         </DialogHeader>
 
         <Tabs defaultValue="graphics">
-          <TabsList className="grid w-full grid-cols-2">
+          <TabsList className="grid w-full grid-cols-3">
             <TabsTrigger value="graphics">Imagem</TabsTrigger>
             <TabsTrigger value="performance">Desempenho</TabsTrigger>
+            <TabsTrigger value="compat">Compat.</TabsTrigger>
           </TabsList>
 
           <TabsContent value="graphics" className="mt-3 divide-y divide-border">
@@ -199,6 +208,79 @@ export function GameSettingsDialog({
               options={PRELOADING_OPTIONS}
               onChange={(v) => set({ texturePreloading: v as Settings["texturePreloading"] | null })}
             />
+          </TabsContent>
+
+          <TabsContent value="compat" className="mt-3">
+            <div className="rounded-lg border border-border bg-background/40 p-3">
+              <p className="text-sm font-medium">Modo compatível</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Para jogo que trava, bugou ou não abre: desliga os atalhos de velocidade e usa blending alto. Só
+                vale para este jogo.
+              </p>
+              <Button
+                size="sm"
+                variant="hero"
+                className="mt-2"
+                onClick={() => {
+                  set(COMPAT_OVERRIDE);
+                  toast.success("Modo compatível ligado para este jogo");
+                }}
+              >
+                Ligar modo compatível
+              </Button>
+            </div>
+
+            <div className="mt-3 divide-y divide-border">
+              <OverrideRow
+                label="Speedhacks"
+                hint="Desligar costuma resolver travamentos e física errada"
+                value={onOff(override.speedHacks)}
+                globalLabel={onOffLabel(global.speedHacks)}
+                options={ON_OFF_OPTIONS}
+                onChange={(v) => set({ speedHacks: v === null ? null : v === "on" })}
+              />
+              <OverrideRow
+                label="MTVU"
+                value={onOff(override.mtvu)}
+                globalLabel={onOffLabel(global.mtvu)}
+                options={ON_OFF_OPTIONS}
+                onChange={(v) => set({ mtvu: v === null ? null : v === "on" })}
+              />
+              <OverrideRow
+                label="Carregamento rápido de disco"
+                value={onOff(override.fastCdvd)}
+                globalLabel={onOffLabel(global.fastCdvd)}
+                options={ON_OFF_OPTIONS}
+                onChange={(v) => set({ fastCdvd: v === null ? null : v === "on" })}
+              />
+              <OverrideRow
+                label="Pular quadros repetidos"
+                value={onOff(override.skipDuplicateFrames)}
+                globalLabel={onOffLabel(global.skipDuplicateFrames)}
+                options={ON_OFF_OPTIONS}
+                onChange={(v) => set({ skipDuplicateFrames: v === null ? null : v === "on" })}
+              />
+              <OverrideRow
+                label="Filtro de textura"
+                value={override.textureFilter}
+                globalLabel={optionLabel(TEXTURE_FILTER_OPTIONS, global.textureFilter)}
+                options={TEXTURE_FILTER_OPTIONS}
+                onChange={(v) => set({ textureFilter: v as Settings["textureFilter"] | null })}
+              />
+              <OverrideRow
+                label="Deslocamento de meio pixel"
+                hint="Corrige imagem borrada ou deslocada ao aumentar a resolução"
+                value={override.halfPixelOffset}
+                globalLabel={optionLabel(HALF_PIXEL_OPTIONS, global.halfPixelOffset)}
+                options={HALF_PIXEL_OPTIONS}
+                onChange={(v) => set({ halfPixelOffset: v as Settings["halfPixelOffset"] | null })}
+              />
+            </div>
+
+            <p className="mb-1 mt-4 text-xs uppercase tracking-widest text-muted-foreground">
+              Correções {override.gameFixes ? "(só deste jogo)" : "(as globais)"}
+            </p>
+            <GameFixList value={override.gameFixes ?? global.gameFixes} onChange={(next) => set({ gameFixes: next })} />
           </TabsContent>
         </Tabs>
 

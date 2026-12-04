@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  COMPAT_OVERRIDE,
   createLowFpsDetector,
   detectDevice,
+  deviceFromNative,
   isGameFile,
+  isOverheating,
   performancePatch,
   suggestLighter,
   suggestProfile,
@@ -125,6 +128,70 @@ describe("lighter suggestion", () => {
     expect(suggestLighter({ resolution: "1", eeCycleRate: "1", frameSkip: 0 })?.patch).toEqual({ eeCycleRate: "0" });
     expect(suggestLighter({ resolution: "1", eeCycleRate: "-1", frameSkip: 0 })?.patch).toEqual({ frameSkip: 1 });
     expect(suggestLighter({ resolution: "1", eeCycleRate: "-2", frameSkip: 1 })).toBeNull();
+  });
+});
+
+describe("native device info", () => {
+  it("converts Android memory to GB with one decimal and ignores empty readings", () => {
+    expect(deviceFromNative({ cores: 8, memoryMb: 7600 })).toEqual({ cores: 8, memoryGb: 7.4 });
+    expect(deviceFromNative({ cores: 0, memoryMb: 0 })).toEqual({ cores: null, memoryGb: null });
+  });
+
+  it("thresholds leave room for the memory the kernel keeps for itself", () => {
+    expect(suggestProfile({ cores: 8, memoryGb: 7.4 })).toBe("quality"); // celular de 8 GB
+    expect(suggestProfile({ cores: 8, memoryGb: 5.6 })).toBe("balanced"); // celular de 6 GB
+    expect(suggestProfile({ cores: 8, memoryGb: 3.7 })).toBe("balanced"); // celular de 4 GB
+    expect(suggestProfile({ cores: 8, memoryGb: 2.7 })).toBe("light"); // celular de 3 GB
+  });
+
+  it("flags the Android thermal level 'moderate' or worse", () => {
+    expect(isOverheating(-1)).toBe(false);
+    expect(isOverheating(0)).toBe(false);
+    expect(isOverheating(1)).toBe(false);
+    expect(isOverheating(2)).toBe(true);
+    expect(isOverheating(3)).toBe(true);
+  });
+});
+
+describe("compatible mode", () => {
+  it("the Compatible profile turns the speed shortcuts off and keeps accuracy high", () => {
+    expect(performancePatch("compat")).toMatchObject({
+      speedHacks: false,
+      mtvu: false,
+      skipDuplicateFrames: false,
+      fastCdvd: false,
+      eeCycleRate: "0",
+      frameSkip: 0,
+      blending: "3",
+      texturePreloading: "2",
+    });
+  });
+
+  it("the other profiles still use the speed shortcuts", () => {
+    for (const profile of ["light", "balanced", "quality", "ultra"] as const) {
+      expect(performancePatch(profile)).toMatchObject({ speedHacks: true, mtvu: true, skipDuplicateFrames: true });
+    }
+  });
+
+  it("the per-game version carries the same accuracy settings", () => {
+    expect(COMPAT_OVERRIDE).toEqual({
+      speedHacks: false,
+      mtvu: false,
+      fastCdvd: false,
+      skipDuplicateFrames: false,
+      eeCycleRate: "0",
+      frameSkip: 0,
+      blending: "3",
+      texturePreloading: "2",
+    });
+  });
+
+  it("is never suggested automatically", () => {
+    for (const cores of [2, 4, 6, 8, 12]) {
+      for (const memoryGb of [1, 3, 4, 6, 8]) {
+        expect(suggestProfile({ cores, memoryGb })).not.toBe("compat");
+      }
+    }
   });
 });
 

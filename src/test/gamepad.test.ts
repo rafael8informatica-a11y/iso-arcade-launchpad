@@ -2,9 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   applyDeadzone,
+  assignButton,
   clampDeadzone,
   createGamepadLoop,
+  effectiveButtonMap,
   gamepadLabel,
+  listenForButtonPress,
+  normalizeButtonMap,
   readPad,
   type PadLike,
 } from "@/lib/gamepad";
@@ -172,3 +176,118 @@ describe("gamepadLabel", () => {
     expect(gamepadLabel("")).toBe("Controle");
   });
 });
+
+describe("button remapping", () => {
+  it("without overrides the map is the standard layout", () => {
+    expect(effectiveButtonMap({})[0]).toEqual([0, "cross"]);
+    expect(effectiveButtonMap(undefined)[3]).toEqual([3, "triangle"]);
+  });
+
+  it("assigning a physical button swaps with whichever one held that function", () => {
+    // botão físico 0 (A) passa a ser △; o 3 (Y), que era △, passa a ser ✕
+    const map = assignButton({}, 0, "triangle");
+    expect(map).toEqual({ "0": "triangle", "3": "cross" });
+    const eff = new Map(effectiveButtonMap(map));
+    expect(eff.get(0)).toBe("triangle");
+    expect(eff.get(3)).toBe("cross");
+    expect(new Set(eff.values()).size).toBe(16); // nenhuma função ficou sem botão
+  });
+
+  it("assigning back to the default clears the override", () => {
+    const swapped = assignButton({}, 0, "triangle");
+    expect(assignButton(swapped, 0, "cross")).toEqual({});
+  });
+
+  it("readPad uses the remapped buttons", () => {
+    const pad = makePad({ buttons: { 0: button(true) } });
+    const state = readPad(pad, 10, effectiveButtonMap({ "0": "triangle", "3": "cross" }));
+    expect(state.buttons.triangle).toBe(true);
+    expect(state.buttons.cross).toBe(false);
+  });
+
+  it("the loop picks up remaps changed while playing", () => {
+    let overrides = {} as Record<string, "cross" | "triangle">;
+    let next: FrameRequestCallback | undefined;
+    const sink = { setButton: vi.fn(), setAnalog: vi.fn() };
+    const pad = makePad({ buttons: { 0: button(true) } });
+    const loop = createGamepadLoop({
+      sink,
+      getDeadzone: () => 10,
+      getButtonMap: () => overrides,
+      getPads: () => [pad],
+      raf: (cb) => ((next = cb), 1),
+      caf: () => (next = undefined),
+    });
+    const frame = () => {
+      const cb = next;
+      next = undefined;
+      cb?.(0);
+    };
+    loop.start();
+    frame();
+    expect(sink.setButton).toHaveBeenLastCalledWith("cross", true);
+    overrides = { "0": "triangle" };
+    frame();
+    expect(sink.setButton).toHaveBeenLastCalledWith("triangle", true);
+  });
+
+  it("drops invalid or default entries when normalizing", () => {
+    expect(normalizeButtonMap(null)).toEqual({});
+    expect(normalizeButtonMap([1, 2])).toEqual({});
+    expect(normalizeButtonMap({ "0": "cross", "1": "banana", "99": "circle", "2": "start" })).toEqual({ "2": "start" });
+  });
+});
+
+describe("learning a button", () => {
+  function setup(frames: Array<number[]>) {
+    let i = 0;
+    let next: FrameRequestCallback | undefined;
+    const onPress = vi.fn();
+    const cancel = listenForButtonPress({
+      onPress,
+      getPads: () => {
+        const down = frames[Math.min(i, frames.length - 1)] ?? [];
+        return [makePad({ buttons: Object.fromEntries(down.map((n) => [n, button(true)])) })];
+      },
+      raf: (cb) => ((next = cb), 1),
+      caf: () => (next = undefined),
+    });
+    const frame = () => {
+      const cb = next;
+      next = undefined;
+      i += 1;
+      cb?.(0);
+    };
+    return { onPress, cancel, frame, start: () => next?.(0) };
+  }
+
+  it("reports the first newly pressed button once", () => {
+    const t = setup([[], [], [5], [5, 2]]);
+    t.start();
+    t.frame();
+    t.frame();
+    t.frame();
+    expect(t.onPress).toHaveBeenCalledExactlyOnceWith(5);
+  });
+
+  it("ignores buttons already held when listening starts, until they are released", () => {
+    const t = setup([[0], [0], [], [0]]);
+    t.start();
+    t.frame();
+    t.frame();
+    expect(t.onPress).not.toHaveBeenCalled();
+    t.frame();
+    expect(t.onPress).toHaveBeenCalledExactlyOnceWith(0);
+  });
+
+  it("ignores buttons the PS2 pad has no use for, and stops after cancel", () => {
+    const t = setup([[], [16], [3]]);
+    t.start();
+    t.frame();
+    expect(t.onPress).not.toHaveBeenCalled();
+    t.cancel();
+    t.frame();
+    expect(t.onPress).not.toHaveBeenCalled();
+  });
+});
+

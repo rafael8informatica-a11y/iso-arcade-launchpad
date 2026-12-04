@@ -3,9 +3,11 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { getNativeDeviceInfo } from "@/lib/emulator";
 import { updateSettings, useSettings } from "@/lib/library";
 import {
   detectDevice,
+  deviceFromNative,
   performancePatch,
   PROFILE_LABELS,
   suggestProfile,
@@ -17,14 +19,23 @@ export function ProfileSuggestion() {
   const settings = useSettings();
   // Lido depois de montar: no servidor não existe navigator.
   const [device, setDevice] = useState<DeviceInfo | null>(null);
-  useEffect(() => setDevice(detectDevice()), []);
+  // No APK vale o que o Android informa (memória exata); no navegador, a estimativa do WebView.
+  useEffect(() => {
+    let cancelled = false;
+    void getNativeDeviceInfo().then((info) => {
+      if (!cancelled) setDevice(info ? deviceFromNative(info) : detectDevice());
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   if (!device || settings.profileHintSeen) return null;
 
   const profile = suggestProfile(device);
   const parts = [
     device.cores ? `${device.cores} núcleos` : null,
-    device.memoryGb ? `${device.memoryGb >= 8 ? "8 GB ou mais" : `~${device.memoryGb} GB`} de memória` : null,
+    device.memoryGb ? `~${Math.round(device.memoryGb)} GB de memória` : null,
   ].filter(Boolean);
 
   return (

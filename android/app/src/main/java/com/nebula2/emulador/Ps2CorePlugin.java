@@ -87,6 +87,39 @@ public class Ps2CorePlugin extends Plugin {
         sInstance = this;
     }
 
+    /** Memória, núcleos, temperatura e economia de bateria do aparelho, para sugerir perfil e avisar de calor. */
+    @PluginMethod
+    public void deviceInfo(PluginCall call) {
+        JSObject o = new JSObject();
+        o.put("cores", Runtime.getRuntime().availableProcessors());
+        o.put("sdk", android.os.Build.VERSION.SDK_INT);
+        o.put("model", android.os.Build.MODEL);
+        o.put("hardware", android.os.Build.HARDWARE);
+        long memoryMb = 0;
+        int thermal = -1;
+        boolean powerSave = false;
+        try {
+            Context ctx = getContext();
+            android.app.ActivityManager am = (android.app.ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                memoryMb = mi.totalMem / (1024L * 1024L);
+            }
+            android.os.PowerManager pm = (android.os.PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                powerSave = pm.isPowerSaveMode();
+                if (android.os.Build.VERSION.SDK_INT >= 29) thermal = pm.getCurrentThermalStatus();
+            }
+        } catch (Throwable ignored) {
+            // devolve o que deu para ler
+        }
+        o.put("memoryMb", memoryMb);
+        o.put("thermal", thermal);
+        o.put("powerSave", powerSave);
+        call.resolve(o);
+    }
+
     @PluginMethod
     public void status(PluginCall call) {
         JSObject o = new JSObject();
@@ -325,15 +358,19 @@ public class Ps2CorePlugin extends Plugin {
 
     /**
      * Ajustes de imagem e desempenho do GS. As chaves seguem os nomes do INI do PCSX2.
-     * "core" = não escreve nada, vale o padrão do núcleo. Chave desconhecida é ignorada pelo núcleo.
+     * "core" escreve o valor padrão do PCSX2, para desfazer qualquer ajuste de uma partida anterior
+     * (o INI guarda o último valor). Chave desconhecida é ignorada pelo núcleo.
      */
     private void applyImageSettings(JSObject s) {
-        String blending = s.getString("blending", "core");
-        if (!"core".equals(blending)) NativeApp.setSetting("EmuCore/GS", "accurate_blending_unit", "int", blending);
-        String preload = s.getString("texturePreloading", "core");
-        if (!"core".equals(preload)) NativeApp.setSetting("EmuCore/GS", "texture_preloading", "int", preload);
-        String aniso = s.getString("anisotropy", "core");
-        if (!"core".equals(aniso)) NativeApp.setSetting("EmuCore/GS", "MaxAnisotropy", "int", aniso);
+        NativeApp.setSetting("EmuCore/GS", "accurate_blending_unit", "int", valueOrDefault(s.getString("blending", "core"), "1"));
+        NativeApp.setSetting("EmuCore/GS", "texture_preloading", "int", valueOrDefault(s.getString("texturePreloading", "core"), "2"));
+        NativeApp.setSetting("EmuCore/GS", "MaxAnisotropy", "int", valueOrDefault(s.getString("anisotropy", "core"), "0"));
+        NativeApp.setSetting("EmuCore/GS", "filter", "int", valueOrDefault(s.getString("textureFilter", "core"), "2"));
+
+        // Deslocamento de meio pixel é um "hack de hardware": só liga UserHacks quando o usuário escolheu um.
+        String offset = s.getString("halfPixelOffset", "core");
+        if (!"core".equals(offset)) NativeApp.setSetting("EmuCore/GS", "UserHacks", "bool", "true");
+        NativeApp.setSetting("EmuCore/GS", "UserHacks_HalfPixelOffset", "int", valueOrDefault(offset, "0"));
 
         Boolean fxaa = s.getBool("fxaa");
         NativeApp.setSetting("EmuCore/GS", "fxaa", "bool", fxaa != null && fxaa ? "true" : "false");
@@ -355,6 +392,57 @@ public class Ps2CorePlugin extends Plugin {
         }
     }
 
+    /** Pede ao Android para manter a velocidade por mais tempo e, se escolhido, travar a tela em 60 Hz. */
+    private void applyPerformanceMode(JSObject s) {
+        final Activity act = getActivity();
+        if (act == null) return;
+        Boolean sustainedOpt = s.getBool("sustainedPerformance");
+        final boolean sustained = sustainedOpt == null || sustainedOpt;
+        final float refresh = "60".equals(s.getString("refreshRate", "0")) ? 60f : 0f;
+        act.runOnUiThread(() -> setPerformanceMode(act, sustained, refresh));
+    }
+
+    /** refreshRate 0 = sem preferência (o Android decide). Aparelho sem suporte simplesmente ignora. */
+    private void setPerformanceMode(Activity act, boolean sustained, float refreshRate) {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 24) act.getWindow().setSustainedPerformanceMode(sustained);
+        } catch (Throwable ignored) {
+            // sem suporte: segue sem
+        }
+        try {
+            WindowManager.LayoutParams lp = act.getWindow().getAttributes();
+            lp.preferredRefreshRate = refreshRate;
+            act.getWindow().setAttributes(lp);
+        } catch (Throwable ignored) {
+            // sem suporte: segue sem
+        }
+    }
+
+    private static String valueOrDefault(String value, String fallback) {
+        return value == null || "core".equals(value) ? fallback : value;
+    }
+
+    /** Correções de compatibilidade por jogo (hacks do PCSX2). Só as escolhidas ficam ligadas. */
+    private void applyGameFixes(JSObject s) {
+        java.util.HashSet<String> fixes = new java.util.HashSet<>();
+        org.json.JSONArray arr = s.optJSONArray("gameFixes");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) fixes.add(arr.optString(i));
+        }
+        String[][] map = {
+            {"eeTiming", "EETimingHack"},
+            {"xgKick", "XgKickHack"},
+            {"skipMpeg", "SkipMPEGHack"},
+            {"fpuMul", "FpuMulHack"},
+            {"vuAddSub", "VuAddSubHack"},
+            {"dmaBusy", "DMABusyHack"},
+            {"gifFifo", "GIFFIFOHack"},
+        };
+        for (String[] pair : map) {
+            NativeApp.setSetting("EmuCore/Gamefixes", pair[1], "bool", fixes.contains(pair[0]) ? "true" : "false");
+        }
+    }
+
     private void applySettings(JSObject s, String biosName) {
         if (biosName != null && !biosName.isEmpty()) {
             NativeApp.setSetting("Filenames", "BIOS", "string", biosName);
@@ -373,6 +461,8 @@ public class Ps2CorePlugin extends Plugin {
         NativeApp.setSetting("EmuCore/GS", "SkipDuplicateFrames", "bool", skipDup ? "true" : "false");
         NativeApp.setSetting("EmuCore/GS", "VsyncEnable", "bool", vsync ? "true" : "false");
         applyImageSettings(s);
+        applyGameFixes(s);
+        applyPerformanceMode(s);
         applyDriver(s.getString("gpuDriver", null), s.getString("renderer", "vulkan"));
         NativeApp.commitSettings();
         String renderer = s.getString("renderer", "vulkan");
@@ -658,6 +748,7 @@ public class Ps2CorePlugin extends Plugin {
         if (web != null) web.setBackgroundColor(Color.parseColor("#0a1020"));
         if (act != null) {
             act.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            setPerformanceMode(act, false, 0f);
             act.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
             setImmersive(act, false);
         }

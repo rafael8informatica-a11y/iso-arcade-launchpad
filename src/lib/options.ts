@@ -1,4 +1,4 @@
-import type { Settings } from "./library";
+import type { GameFixId, Settings } from "./library";
 
 /** Opções e rótulos compartilhados entre a tela de configurações e o dialog por jogo. */
 export type Option<V extends string = string> = { value: V; label: string };
@@ -84,3 +84,36 @@ export const FXAA_OPTIONS: Option[] = [
   { value: "off", label: "Desligado" },
   { value: "on", label: "Ligado" },
 ];
+
+export const REFRESH_RATE_OPTIONS: Option<Settings["refreshRate"]>[] = [
+  { value: "0", label: "Automática" },
+  { value: "60", label: "60 Hz (menos calor e bateria)" },
+];
+
+export const ON_OFF_OPTIONS = FXAA_OPTIONS;
+
+export const TEXTURE_FILTER_OPTIONS: Option<Settings["textureFilter"]>[] = [
+  { value: "core", label: "Padrão do PS2" },
+  { value: "0", label: "Pontos (nítido e pixelado)" },
+  { value: "1", label: "Suave (bilinear forçado)" },
+  { value: "3", label: "Suave, exceto sprites" },
+];
+
+export const HALF_PIXEL_OPTIONS: Option<Settings["halfPixelOffset"]>[] = [
+  { value: "core", label: "Desligado (padrão)" },
+  { value: "1", label: "Normal (vértices)" },
+  { value: "2", label: "Especial (texturas)" },
+  { value: "3", label: "Especial agressivo" },
+];
+
+/** Nome e para que serve cada correção. Descrições gerais: o efeito varia de jogo para jogo. */
+export const GAME_FIX_INFO: Record<GameFixId, { label: string; hint: string }> = {
+  eeTiming: { label: "Temporização do EE", hint: "Para jogos que travam ou ficam lentos em cenas específicas" },
+  xgKick: { label: "XGKick", hint: "Para objetos quebrados, esticados ou sumindo" },
+  skipMpeg: { label: "Pular vídeos MPEG", hint: "Para jogos que travam nos vídeos de abertura" },
+  fpuMul: { label: "Multiplicação FPU", hint: "Para personagens ou câmera presos, ou que não andam" },
+  vuAddSub: { label: "VU Add/Sub", hint: "Para falhas de colisão e física" },
+  dmaBusy: { label: "DMA ocupado", hint: "Para jogos que congelam em carregamentos" },
+  gifFifo: { label: "GIF FIFO", hint: "Para falhas gráficas e travamentos intermitentes" },
+};
+

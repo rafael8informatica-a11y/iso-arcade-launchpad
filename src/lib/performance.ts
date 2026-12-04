@@ -6,6 +6,8 @@ export const performanceProfiles = {
   quality: { resolution: "3", eeCycleRate: "0", frameSkip: 0 },
   /** ~4K (6x). Só para aparelhos topo de linha. */
   ultra: { resolution: "6", eeCycleRate: "0", frameSkip: 0 },
+  /** Precisão antes de velocidade: para jogos que travam, bugam ou não abrem. */
+  compat: { resolution: "2", eeCycleRate: "0", frameSkip: 0 },
 } as const;
 
 export type PerformanceProfile = keyof typeof performanceProfiles;
@@ -15,6 +17,7 @@ export const PROFILE_LABELS: Record<PerformanceProfile, string> = {
   balanced: "Equilibrado",
   quality: "Mais nitidez",
   ultra: "Realista 4K",
+  compat: "Compatível",
 };
 
 const NEUTRAL_VISUALS = {
@@ -32,20 +35,33 @@ const PROFILE_VISUALS: Record<PerformanceProfile, Partial<Settings>> = {
   balanced: NEUTRAL_VISUALS,
   quality: NEUTRAL_VISUALS,
   ultra: { blending: "3", texturePreloading: "2", anisotropy: "16", fxaa: false, sharpening: 40, colorBoost: "soft" },
+  compat: { ...NEUTRAL_VISUALS, blending: "3", texturePreloading: "2" },
 };
+
+/** Atalhos de velocidade ligados nos perfis normais e desligados no Compatível (eles são a causa mais comum de jogo bugado). */
+const FAST_FLAGS = { speedHacks: true, mtvu: true, skipDuplicateFrames: true, fastCdvd: false, vsync: false } as const;
+const SAFE_FLAGS = { speedHacks: false, mtvu: false, skipDuplicateFrames: false, fastCdvd: false, vsync: false } as const;
 
 export function performancePatch(profile: PerformanceProfile): Partial<Settings> {
   return {
     ...performanceProfiles[profile],
     ...PROFILE_VISUALS[profile],
     renderer: "vulkan",
-    speedHacks: true,
-    mtvu: true,
-    skipDuplicateFrames: true,
-    vsync: false,
-    fastCdvd: false,
+    ...(profile === "compat" ? SAFE_FLAGS : FAST_FLAGS),
   };
 }
+
+/** O mesmo modo compatível, mas só para um jogo (o resto do app continua rápido). */
+export const COMPAT_OVERRIDE: GameOverridePatch = {
+  speedHacks: false,
+  mtvu: false,
+  fastCdvd: false,
+  skipDuplicateFrames: false,
+  eeCycleRate: "0",
+  frameSkip: 0,
+  blending: "3",
+  texturePreloading: "2",
+};
 
 export function isGameFile(name: string): boolean {
   return /\.(iso|bin|chd|cso|img|gz)$/i.test(name);
@@ -57,6 +73,20 @@ export function isGameFile(name: string): boolean {
 
 export type DeviceInfo = { cores: number | null; memoryGb: number | null };
 
+/** Memória e núcleos como o Android informa (mais exatos que a estimativa do WebView). */
+export function deviceFromNative(info: { cores: number; memoryMb: number }): DeviceInfo {
+  return {
+    cores: info.cores > 0 ? info.cores : null,
+    memoryGb: info.memoryMb > 0 ? Math.round((info.memoryMb / 1024) * 10) / 10 : null,
+  };
+}
+
+/** Nível "moderado" do Android: o aparelho já começou a reduzir a velocidade sozinho. */
+export const THERMAL_MODERATE = 2;
+export function isOverheating(thermal: number): boolean {
+  return thermal >= THERMAL_MODERATE;
+}
+
 type NavigatorLike = { hardwareConcurrency?: number; deviceMemory?: number };
 
 /** Lê núcleos e memória que o WebView informa. É uma estimativa: não enxerga a GPU. */
@@ -67,11 +97,12 @@ export function detectDevice(nav?: NavigatorLike): DeviceInfo {
 }
 
 /** Nunca sugere 4K sozinho: esse perfil é escolha do usuário. */
-export function suggestProfile(device: DeviceInfo): Exclude<PerformanceProfile, "ultra"> {
+export function suggestProfile(device: DeviceInfo): Exclude<PerformanceProfile, "ultra" | "compat"> {
   const { cores, memoryGb } = device;
-  if ((memoryGb !== null && memoryGb <= 3) || (cores !== null && cores <= 4)) return "light";
-  // O navegador limita deviceMemory a 8, então 8 significa "8 GB ou mais".
-  if (memoryGb !== null && memoryGb >= 8 && cores !== null && cores >= 8) return "quality";
+  // Os limites deixam folga: um aparelho de "4 GB" informa ~3,7 e um de "8 GB" informa ~7,5 de memória.
+  if ((memoryGb !== null && memoryGb < 3.5) || (cores !== null && cores <= 4)) return "light";
+  // O WebView limita deviceMemory a 8, então 8 significa "8 GB ou mais".
+  if (memoryGb !== null && memoryGb >= 7 && cores !== null && cores >= 8) return "quality";
   return "balanced";
 }
 

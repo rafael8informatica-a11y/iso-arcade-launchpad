@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, ArrowLeft, Cpu, Monitor, RefreshCw } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Cpu, Monitor, RefreshCw, ShieldCheck } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import type { BootDiagnosis, DiagnosticAction } from "@/lib/diagnostics";
@@ -8,6 +8,7 @@ const ACTION_ICON = {
   renderer: Monitor,
   bios: Cpu,
   retry: RefreshCw,
+  compat: ShieldCheck,
   library: ArrowLeft,
 } as const;
 

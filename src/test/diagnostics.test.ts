@@ -48,6 +48,13 @@ describe("boot diagnostics", () => {
     expect(d.actions.at(-1)?.type).toBe("library");
   });
 
+  it("offers compatible mode when the core gives no reason, but not for a missing BIOS or core", () => {
+    expect(diagnoseBootFailure("something odd happened", withBios).actions.map((a) => a.type)).toContain("compat");
+    expect(diagnoseBootFailure("Não abriu: verifique a BIOS e a ISO", withBios).actions.map((a) => a.type)).toContain("compat");
+    expect(diagnoseBootFailure(null, noBios).actions.map((a) => a.type)).not.toContain("compat");
+    expect(diagnoseBootFailure("Núcleo nativo indisponível", withBios).actions.map((a) => a.type)).not.toContain("compat");
+  });
+
   it("with a BIOS selected, the generic core message lists both suspects", () => {
     const d = diagnoseBootFailure("Não abriu: verifique a BIOS e a ISO", withBios);
     expect(d.kind).toBe("boot-failed");

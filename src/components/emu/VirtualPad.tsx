@@ -1,9 +1,89 @@
 import { useRef, useState, type ReactNode } from "react";
 
 import { emulator, type PadButton, type Stick } from "@/lib/emulator";
+import {
+  groupTransform,
+  PAD_GROUP_LABELS,
+  pixelsToPercent,
+  type PadGroupId,
+  type PadLayout,
+} from "@/lib/pad-layout";
 import { cn } from "@/lib/utils";
 
-type PadProps = { opacity: number; scale: number; vibration: boolean };
+type PadProps = {
+  opacity: number;
+  scale: number;
+  vibration: boolean;
+  layout: PadLayout;
+  /** Modo editor: os blocos podem ser arrastados e nenhum botão envia comando ao jogo. */
+  editing?: boolean;
+  selected?: PadGroupId | null;
+  onSelect?: (id: PadGroupId) => void;
+  /** Deslocamento do arrasto, em % da tela. */
+  onMove?: (id: PadGroupId, dx: number, dy: number) => void;
+};
+
+/** Um bloco do controle (posição + tamanho próprios). No editor ganha uma camada para arrastar. */
+function PadGroup({
+  id,
+  className,
+  origin,
+  centered,
+  props,
+  children,
+}: {
+  id: PadGroupId;
+  className: string;
+  origin: string;
+  centered?: boolean;
+  props: PadProps;
+  children: ReactNode;
+}) {
+  const { layout, scale, editing, selected, onSelect, onMove } = props;
+  const last = useRef<{ x: number; y: number } | null>(null);
+  const isSelected = selected === id;
+
+  return (
+    <div
+      className={cn("pointer-events-auto absolute", className)}
+      style={{ transform: groupTransform(layout[id], scale, centered), transformOrigin: origin }}
+    >
+      {children}
+      {editing && (
+        <div
+          role="button"
+          aria-label={`Mover ${PAD_GROUP_LABELS[id]}`}
+          className={cn(
+            "absolute -inset-2 z-10 flex cursor-grab touch-none items-start justify-start rounded-xl border-2 border-dashed p-1 active:cursor-grabbing",
+            isSelected ? "border-primary bg-primary/15" : "border-muted-foreground/60 bg-background/20",
+          )}
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            last.current = { x: e.clientX, y: e.clientY };
+            onSelect?.(id);
+          }}
+          onPointerMove={(e) => {
+            if (!last.current) return;
+            const { dx, dy } = pixelsToPercent(
+              e.clientX - last.current.x,
+              e.clientY - last.current.y,
+              window.innerWidth,
+              window.innerHeight,
+            );
+            last.current = { x: e.clientX, y: e.clientY };
+            onMove?.(id, dx, dy);
+          }}
+          onPointerUp={() => (last.current = null)}
+          onPointerCancel={() => (last.current = null)}
+        >
+          <span className="rounded bg-background/80 px-1 text-[10px] leading-tight text-foreground">
+            {PAD_GROUP_LABELS[id]}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function useVibrate(enabled: boolean) {
   return () => {
@@ -110,33 +190,24 @@ function AnalogStick({ stick, label }: { stick: Stick; label: string }) {
   );
 }
 
-export function VirtualPad({ opacity, scale, vibration }: PadProps) {
-  const vibrate = useVibrate(vibration);
-  const s = scale / 100;
+export function VirtualPad(props: PadProps) {
+  const { opacity, vibration, editing } = props;
+  const vibrate = useVibrate(vibration && !editing);
 
   return (
-    <div className="pointer-events-none absolute inset-0 select-none" style={{ opacity: opacity / 100 }}>
+    <div className="pointer-events-none absolute inset-0 select-none" style={{ opacity: editing ? 1 : opacity / 100 }}>
       {/* Gatilhos */}
-      <div
-        className="pointer-events-auto absolute left-4 top-16 flex flex-col gap-2"
-        style={{ transform: `scale(${s})`, transformOrigin: "top left" }}
-      >
+      <PadGroup id="triggersLeft" props={props} origin="top left" className="left-4 top-16 flex flex-col gap-2">
         <PadKey button="l2" label="L2" vibrate={vibrate} className="h-10 w-24 rounded-t-2xl rounded-b-md text-sm">L2</PadKey>
         <PadKey button="l1" label="L1" vibrate={vibrate} className="h-10 w-24 rounded-md text-sm">L1</PadKey>
-      </div>
-      <div
-        className="pointer-events-auto absolute right-4 top-16 flex flex-col items-end gap-2"
-        style={{ transform: `scale(${s})`, transformOrigin: "top right" }}
-      >
+      </PadGroup>
+      <PadGroup id="triggersRight" props={props} origin="top right" className="right-4 top-16 flex flex-col items-end gap-2">
         <PadKey button="r2" label="R2" vibrate={vibrate} className="h-10 w-24 rounded-t-2xl rounded-b-md text-sm">R2</PadKey>
         <PadKey button="r1" label="R1" vibrate={vibrate} className="h-10 w-24 rounded-md text-sm">R1</PadKey>
-      </div>
+      </PadGroup>
 
       {/* Lado esquerdo: D-pad + analógico */}
-      <div
-        className="pointer-events-auto absolute bottom-4 left-4 flex items-end gap-6"
-        style={{ transform: `scale(${s})`, transformOrigin: "bottom left" }}
-      >
+      <PadGroup id="left" props={props} origin="bottom left" className="bottom-4 left-4 flex items-end gap-6">
         <div className="grid grid-cols-3 grid-rows-3 gap-0.5">
           <span />
           <PadKey button="up" label="Cima" vibrate={vibrate} className="size-12 rounded-t-lg">▲</PadKey>
@@ -149,22 +220,16 @@ export function VirtualPad({ opacity, scale, vibration }: PadProps) {
           <span />
         </div>
         <AnalogStick stick="left" label="Analógico esquerdo" />
-      </div>
+      </PadGroup>
 
       {/* Centro: select / start */}
-      <div
-        className="pointer-events-auto absolute top-4 left-1/2 flex -translate-x-1/2 gap-3"
-        style={{ transform: `translateX(-50%) scale(${s})`, transformOrigin: "top center" }}
-      >
+      <PadGroup id="center" props={props} centered origin="top center" className="left-1/2 top-4 flex gap-3">
         <PadKey button="select" label="Select" vibrate={vibrate} className="h-7 w-16 rounded-full text-[9px] tracking-widest">SELECT</PadKey>
         <PadKey button="start" label="Start" vibrate={vibrate} className="h-7 w-16 rounded-full text-[9px] tracking-widest">START</PadKey>
-      </div>
+      </PadGroup>
 
       {/* Lado direito: analógico + botões de ação */}
-      <div
-        className="pointer-events-auto absolute bottom-4 right-4 flex items-end gap-6"
-        style={{ transform: `scale(${s})`, transformOrigin: "bottom right" }}
-      >
+      <PadGroup id="right" props={props} origin="bottom right" className="bottom-4 right-4 flex items-end gap-6">
         <AnalogStick stick="right" label="Analógico direito" />
         <div className="grid grid-cols-3 grid-rows-3 gap-1">
           <span />
@@ -177,7 +242,7 @@ export function VirtualPad({ opacity, scale, vibration }: PadProps) {
           <PadKey button="cross" label="Xis" vibrate={vibrate} className="size-14 rounded-full text-2xl text-btn-cross">✕</PadKey>
           <span />
         </div>
-      </div>
+      </PadGroup>
     </div>
   );
 }

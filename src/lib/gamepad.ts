@@ -42,6 +42,91 @@ export const GAMEPAD_BUTTON_MAP: readonly (readonly [number, PadButton])[] = [
 
 export const ALL_PAD_BUTTONS: readonly PadButton[] = GAMEPAD_BUTTON_MAP.map(([, button]) => button);
 
+/** Botões físicos que o usuário trocou: índice do botão do controle → botão do PS2. Vazio = padrão. */
+export type ButtonMapOverrides = Record<string, PadButton>;
+export type ButtonMap = readonly (readonly [number, PadButton])[];
+
+const DEFAULT_BY_INDEX = new Map<number, PadButton>(GAMEPAD_BUTTON_MAP);
+
+/** O mapa em uso: o padrão com as trocas do usuário por cima. */
+export function effectiveButtonMap(overrides?: ButtonMapOverrides): ButtonMap {
+  if (!overrides || Object.keys(overrides).length === 0) return GAMEPAD_BUTTON_MAP;
+  return GAMEPAD_BUTTON_MAP.map(([index, button]) => [index, overrides[String(index)] ?? button] as const);
+}
+
+/**
+ * Faz o botão físico `sourceIndex` passar a valer `target`. Se `target` já era de outro botão
+ * físico, os dois trocam de lugar, para nenhum botão do PS2 ficar sem controle.
+ */
+export function assignButton(overrides: ButtonMapOverrides, sourceIndex: number, target: PadButton): ButtonMapOverrides {
+  const current = new Map<number, PadButton>(effectiveButtonMap(overrides));
+  const previous = current.get(sourceIndex);
+  if (previous === undefined) return overrides;
+  const holder = [...current].find(([index, button]) => index !== sourceIndex && button === target)?.[0];
+  current.set(sourceIndex, target);
+  if (holder !== undefined) current.set(holder, previous);
+  const next: ButtonMapOverrides = {};
+  for (const [index, fallback] of GAMEPAD_BUTTON_MAP) {
+    const button = current.get(index);
+    if (button !== undefined && button !== fallback) next[String(index)] = button;
+  }
+  return next;
+}
+
+/** Aceita qualquer coisa do localStorage; só sobram trocas válidas e diferentes do padrão. */
+export function normalizeButtonMap(raw: unknown): ButtonMapOverrides {
+  const out: ButtonMapOverrides = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [key, value] of Object.entries(raw)) {
+    const index = Number(key);
+    const fallback = DEFAULT_BY_INDEX.get(index);
+    const button = ALL_PAD_BUTTONS.find((b) => b === value);
+    if (Number.isInteger(index) && fallback !== undefined && button !== undefined && button !== fallback) {
+      out[String(index)] = button;
+    }
+  }
+  return out;
+}
+
+/** Nome do botão físico no layout padrão (Xbox / PlayStation), para a tela de remapeamento. */
+export const PHYSICAL_BUTTON_NAMES: readonly string[] = [
+  "A / ✕",
+  "B / ○",
+  "X / □",
+  "Y / △",
+  "LB / L1",
+  "RB / R1",
+  "LT / L2",
+  "RT / R2",
+  "Back / Select",
+  "Menu / Start",
+  "Clique do analógico esquerdo (L3)",
+  "Clique do analógico direito (R3)",
+  "Direcional ↑",
+  "Direcional ↓",
+  "Direcional ←",
+  "Direcional →",
+];
+
+export const PS2_BUTTON_NAMES: Record<PadButton, string> = {
+  up: "Direcional ↑",
+  down: "Direcional ↓",
+  left: "Direcional ←",
+  right: "Direcional →",
+  cross: "✕",
+  circle: "○",
+  square: "□",
+  triangle: "△",
+  l1: "L1",
+  r1: "R1",
+  l2: "L2",
+  r2: "R2",
+  l3: "L3",
+  r3: "R3",
+  start: "Start",
+  select: "Select",
+};
+
 /** Gatilhos analógicos contam como apertados a partir da metade do curso. */
 const ANALOG_PRESS_THRESHOLD = 0.5;
 
@@ -106,9 +191,9 @@ function emptyButtons(): Record<PadButton, boolean> {
   return buttons;
 }
 
-export function readPad(pad: PadLike, deadzonePercent: number): PadState {
+export function readPad(pad: PadLike, deadzonePercent: number, map: ButtonMap = GAMEPAD_BUTTON_MAP): PadState {
   const buttons = emptyButtons();
-  for (const [index, button] of GAMEPAD_BUTTON_MAP) buttons[button] = isDown(pad.buttons[index]);
+  for (const [index, button] of map) buttons[button] ||= isDown(pad.buttons[index]);
   return {
     buttons,
     left: applyDeadzone(pad.axes[0] ?? 0, pad.axes[1] ?? 0, deadzonePercent),
@@ -141,6 +226,8 @@ export type GamepadLoopOptions = {
   sink: PadSink;
   /** Lido a cada quadro, então mudar o slider vale na hora. */
   getDeadzone: () => number;
+  /** Trocas de botão do usuário (lido a cada quadro). Sem isso vale o mapa padrão. */
+  getButtonMap?: () => ButtonMapOverrides;
   getPads?: () => readonly (PadLike | null)[];
   raf?: (cb: FrameRequestCallback) => number;
   caf?: (handle: number) => void;
@@ -155,11 +242,13 @@ const isZero = (v: StickValue) => v.x === 0 && v.y === 0;
  * gamepad estava segurando.
  */
 export function createGamepadLoop(options: GamepadLoopOptions) {
-  const { sink, getDeadzone } = options;
+  const { sink, getDeadzone, getButtonMap } = options;
   const getPads = options.getPads ?? readBrowserPads;
   const raf = options.raf ?? ((cb: FrameRequestCallback) => requestAnimationFrame(cb));
   const caf = options.caf ?? ((h: number) => cancelAnimationFrame(h));
 
+  let lastOverrides: ButtonMapOverrides | undefined;
+  let lastMap: ButtonMap = GAMEPAD_BUTTON_MAP;
   const held = new Set<PadButton>();
   const sent: Record<Stick, StickValue> = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
   let handle = 0;
@@ -168,7 +257,12 @@ export function createGamepadLoop(options: GamepadLoopOptions) {
   const poll = () => {
     const pads = getPads().filter((p): p is PadLike => p !== null && p.connected !== false);
     const deadzone = getDeadzone();
-    const state = mergePadStates(pads.map((p) => readPad(p, deadzone)));
+    const overrides = getButtonMap?.();
+    if (overrides !== lastOverrides) {
+      lastOverrides = overrides;
+      lastMap = effectiveButtonMap(overrides);
+    }
+    const state = mergePadStates(pads.map((p) => readPad(p, deadzone, lastMap)));
 
     for (const button of ALL_PAD_BUTTONS) {
       const want = state.buttons[button];
@@ -223,6 +317,64 @@ export function createGamepadLoop(options: GamepadLoopOptions) {
       caf(handle);
       release();
     },
+  };
+}
+
+// ---------------------------------------------------------------------------------------
+// Aprender um botão (tela de remapeamento)
+// ---------------------------------------------------------------------------------------
+
+export type ListenOptions = {
+  onPress: (index: number) => void;
+  /** Só considera estes botões (por padrão, os 16 do layout padrão). */
+  accept?: (index: number) => boolean;
+  getPads?: () => readonly (PadLike | null)[];
+  raf?: (cb: FrameRequestCallback) => number;
+  caf?: (handle: number) => void;
+};
+
+/**
+ * Espera o próximo botão apertado em qualquer controle e avisa uma única vez. O que já estava
+ * apertado ao começar é ignorado até ser solto. Devolve a função que cancela a espera.
+ */
+export function listenForButtonPress(options: ListenOptions): () => void {
+  const accept = options.accept ?? ((index: number) => DEFAULT_BY_INDEX.has(index));
+  const getPads = options.getPads ?? readBrowserPads;
+  const raf = options.raf ?? ((cb: FrameRequestCallback) => requestAnimationFrame(cb));
+  const caf = options.caf ?? ((h: number) => cancelAnimationFrame(h));
+
+  let active = true;
+  let handle = 0;
+  let ignored: Set<number> | null = null;
+
+  const tick = () => {
+    if (!active) return;
+    const down = new Set<number>();
+    for (const pad of getPads()) {
+      if (!pad || pad.connected === false) continue;
+      pad.buttons.forEach((button, index) => {
+        if (accept(index) && isDown(button)) down.add(index);
+      });
+    }
+    if (ignored === null) {
+      ignored = down;
+    } else {
+      for (const index of down) {
+        if (!ignored.has(index)) {
+          active = false;
+          options.onPress(index);
+          return;
+        }
+      }
+      ignored = new Set([...ignored].filter((index) => down.has(index)));
+    }
+    handle = raf(tick);
+  };
+  handle = raf(tick);
+
+  return () => {
+    active = false;
+    caf(handle);
   };
 }
 
